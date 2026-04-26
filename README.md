@@ -2,6 +2,8 @@
 
 Embedded SMS gateway device using ESP32 with SIM800 module, integrated with the ServerBootShutdownManagement automation platform.
 
+**Monorepo:** In [ServerBootShutdownManagemement](https://github.com/tinel-c/ServerBootShutdownManagemement) this firmware is a **git submodule** at `device/esp32-sms-gateway` (clone the parent with `git clone --recurse-submodules` or run `git submodule update --init --recursive` after clone).
+
 ## Overview
 
 This device provides SMS send/receive capabilities through MQTT, allowing the automation platform to send and receive SMS messages for alerts, notifications, and remote control.
@@ -42,11 +44,19 @@ This device provides SMS send/receive capabilities through MQTT, allowing the au
 - USB drivers for ESP32
 - Active SIM card with SMS capability
 
-### 2. Clone and Setup
+### 2. Clone and setup
 
+**Standalone (this repository only):**
 ```bash
-cd device/sms-gateway
+git clone https://github.com/tinel-c/esp32-sms-gateway.git
+cd esp32-sms-gateway
 ```
+
+**Inside the automation monorepo** (this folder is a submodule):
+```bash
+cd device/esp32-sms-gateway
+```
+Use from repo root: `cd device/esp32-sms-gateway` after `git submodule update --init --recursive`.
 
 ### 3. Configuration
 
@@ -360,7 +370,7 @@ Enable AT command debugging by uncommenting in `src/main.cpp`:
 ### Project Structure
 
 ```
-device/sms-gateway/
+esp32-sms-gateway/   (repository root, or device/esp32-sms-gateway/ in the monorepo)
 ├── src/
 │   └── main.cpp              # Main application code
 ├── include/
@@ -420,7 +430,7 @@ pio run --target upload --upload-port 192.168.1.50
 
 ## License
 
-Part of the ServerBootShutdownManagement project. See main project LICENSE file.
+This repository may be used standalone or as a submodule of [ServerBootShutdownManagemement](https://github.com/tinel-c/ServerBootShutdownManagemement); see the monorepo root for the project `LICENSE` when distributed together.
 
 ## References
 
