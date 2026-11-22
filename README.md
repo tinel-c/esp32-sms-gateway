@@ -134,8 +134,8 @@ The device follows the project's MQTT topic convention: `{domain}/{location}/{de
 
 | Topic | Direction | Description |
 |-------|-----------|-------------|
-| `sms/gateway/status` | Device → Dashboard | Device status timestamp |
-| `sms/gateway/status/timestamp` | Device → Dashboard | Last status update |
+| `sms/gateway/status` | Device → Dashboard | Fleet JSON: `device`, `fw`, `ip`, `ota_port`, `wifi`, `mqtt`, `gsm`, `uptime_s`, `rssi`, `boot_count`, `timestamp` |
+| `sms/gateway/status/timestamp` | Device → Dashboard | ISO8601 clock string |
 
 ### Receive Topics (Publish)
 
@@ -153,9 +153,8 @@ The device follows the project's MQTT topic convention: `{domain}/{location}/{de
 | `sms/gateway/send/timestamp` | Device → Dashboard | Timestamp when SMS was sent |
 | `sms/gateway/reset` | Device → Dashboard | Device reset announcement |
 | `sms/gateway/error` | Device → Dashboard | Error notifications |
-| `sms/gateway/command/ota` | Dashboard → Device | OTA enable/disable command |
-| `sms/gateway/ota/status` | Device → Dashboard | OTA update status |
-| `sms/gateway/ota/progress` | Device → Dashboard | OTA update progress |
+| `sms/gateway/ota/status` | Device → Dashboard | `device`, `fw`, `state`, `detail` |
+| `sms/gateway/ota/progress` | Device → Dashboard | `device`, `progress`, `total`, `percent` |
 
 **Send Response Format:**
 ```json
@@ -267,55 +266,26 @@ GSM: Ready
 - Automatic reset if main loop stops responding
 
 ### OTA (Over-The-Air) Updates
-The device supports OTA firmware updates via WiFi:
 
-**Features:**
-- **ArduinoOTA Integration** - Standard ESP32 OTA protocol
-- **MQTT Control** - Enable/disable OTA via MQTT commands
-- **Progress Tracking** - Real-time update progress via MQTT
-- **SMS Notifications** - Alerts sent when OTA starts/completes/fails
-- **Password Protection** - Optional password to secure OTA updates
+Firmware `1.1.0` and later uses the same fleet OTA path as the illumination board.
 
-**Usage:**
+- Status `sms/gateway/status` includes `device`, `fw`, `ip`, and `ota_port` (3232).
+- `ArduinoOTA.begin()` runs only after Wi-Fi has an address. `ArduinoOTA.handle()` runs from `loop()`.
+- There is no MQTT enable command. Serial logs `[OTA] listening on x.x.x.x:3232`.
+- `pio run -e lilygo-t-call` builds, then `scripts/ota_after_build.py` calls the monorepo fleet tool when this repo is checked out as a submodule.
+- First flash is UART: `SKIP_FLEET_OTA=1 pio run -e lilygo-t-call -t upload --upload-port COMx`.
+- Optional `OTA_PASSWORD` in `include/passwords.h`. Leave it empty for no password.
+- MQTT client id is `PlatformIO_esp32-sms-gateway` (`DEVICE_ID` in `include/config.h`).
 
-1. **Enable OTA via MQTT:**
-   ```bash
-   mosquitto_pub -h 192.168.1.100 \
-     -t "sms/gateway/command/ota" \
-     -m '{"action": "enable"}'
-   ```
+```bash
+# Day-to-day, from this directory, inside the monorepo:
+pio run -e lilygo-t-call
 
-2. **Upload firmware via PlatformIO:**
-   ```bash
-   pio run --target upload --upload-port <device_ip>
-   ```
-
-3. **Or use Arduino IDE:**
-   - Tools → Port → Select device IP address
-   - Sketch → Upload
-
-4. **Monitor OTA progress:**
-   ```bash
-   mosquitto_sub -h 192.168.1.100 -t "sms/gateway/ota/+" -v
-   ```
-
-**OTA Command Format:**
-```json
-{
-  "action": "enable|disable"
-}
+# Watch progress
+mosquitto_sub -h 192.168.2.4 -t "sms/gateway/ota/+" -v
 ```
 
-**OTA Status Messages:**
-- `started` - OTA update started
-- `progress` - Update progress (0-100%)
-- `completed` - Update completed successfully
-- `error` - Update failed with error details
-
-**Security:**
-- Set `OTA_PASSWORD` in `include/passwords.h` to require password for updates
-- OTA is automatically disabled if WiFi disconnects
-- OTA can be enabled/disabled via MQTT commands
+On Windows, local `espota` often fails after the UDP invite. The fleet tool retries over SSH on `192.168.2.4`. Set `SKIP_FLEET_OTA=1` to build without flashing.
 
 ## Troubleshooting
 
@@ -409,24 +379,16 @@ pio run --target upload
 pio run --target upload && pio device monitor
 ```
 
-**OTA Upload (After Initial Setup):**
+**OTA upload (after the first UART flash):**
 ```bash
-# 1. Enable OTA via MQTT
-mosquitto_pub -h 192.168.1.100 \
-  -t "sms/gateway/command/ota" \
-  -m '{"action": "enable"}'
-
-# 2. Upload via OTA (replace <device_ip> with actual IP)
-pio run --target upload --upload-port <device_ip>
-
-# Example:
-pio run --target upload --upload-port 192.168.1.50
+pio run -e lilygo-t-call
 ```
 
+That build calls the monorepo fleet tool. Do not pass the device IP to `pio run -t upload` (that target is esptool on a serial port).
+
 **Find Device IP:**
-- Check serial monitor on boot
-- Check MQTT status topic: `sms/gateway/status`
-- Check your router's DHCP client list
+- Serial log: `[OTA] listening on <ip>:3232`
+- MQTT `sms/gateway/status` field `ip`
 
 ## License
 

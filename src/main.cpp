@@ -23,16 +23,12 @@
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
+#include <ArduinoOTA.h>
 #include "TinyGsmClient.h"
 // #include "SparkFunBME280.h"  // Optional: Uncomment if using BME280 sensor
 #include "config.h"
 #include "passwords.h"
 #include "esp_task_wdt.h"
-
-#ifdef OTA_ENABLED
-#include <ArduinoOTA.h>
-#include <ESPmDNS.h>
-#endif
 
 // Hardware Serial for SIM800 (must be declared before modem initialization)
 HardwareSerial serialGsm(1);
@@ -84,12 +80,9 @@ unsigned long lastMqttAttempt = 0;
 int wifiReconnectAttempts = 0;
 int mqttReconnectAttempts = 0;
 
-// OTA state
-#ifdef OTA_ENABLED
-bool otaEnabled = false;
+// OTA state. begin() runs only after STA has an IP; handle() runs from loop().
+bool otaReady = false;
 bool otaInProgress = false;
-unsigned long otaStartTime = 0;
-#endif
 
 // BME280 sensor (optional - not currently used)
 // To enable BME280 support:
@@ -113,6 +106,7 @@ bool isEmergencySMSEnabled() {
 // Forward declarations
 void publishWatchdogStatus();
 void publishError(String errorType, String errorMessage);
+void publishFleetStatus();
 String getTimestamp();
 bool sendSMS(String phoneNumber, String message);
 
@@ -498,6 +492,8 @@ bool setup_wifi() {
     Serial.println(ssid);
 
     WiFi.mode(WIFI_STA);
+    WiFi.setHostname(OTA_HOSTNAME);
+    WiFi.setAutoReconnect(true);
     WiFi.begin(ssid, password);
 
     unsigned long startTime = millis();
@@ -614,6 +610,11 @@ bool checkAndReconnectWiFi() {
  * MQTT message callback
  */
 void mqttCallback(char* topic, byte* message, unsigned int length) {
+    if (otaInProgress) {
+        Serial.println("[MQTT] command ignored: OTA in progress");
+        return;
+    }
+
     Serial.print("[MQTT] Message on topic: ");
     Serial.print(topic);
     Serial.print(": ");
@@ -751,55 +752,6 @@ void mqttCallback(char* topic, byte* message, unsigned int length) {
         }
     }
     
-#ifdef OTA_ENABLED
-    // Check if this is an OTA command
-    else if (String(topic) == String(MQTT_TOPIC_OTA_COMMAND)) {
-        // Parse JSON payload
-        StaticJsonDocument<256> doc;
-        DeserializationError error = deserializeJson(doc, messageTemp);
-        
-        if (error) {
-            Serial.print("[OTA] ERROR: JSON parsing failed: ");
-            Serial.println(error.c_str());
-            return;
-        }
-        
-        String action = doc["action"].as<String>();
-        
-        if (action == "enable") {
-            Serial.println("[OTA] OTA enabled via MQTT command");
-            otaEnabled = true;
-            
-            // Publish status
-            if (mqttConnected) {
-                StaticJsonDocument<128> status;
-                status["enabled"] = true;
-                status["message"] = "OTA enabled";
-                status["timestamp"] = getTimestamp();
-                
-                char buffer[128];
-                serializeJson(status, buffer);
-                mqttClient.publish(MQTT_TOPIC_OTA_STATUS, buffer);
-            }
-        } else if (action == "disable") {
-            Serial.println("[OTA] OTA disabled via MQTT command");
-            otaEnabled = false;
-            otaInProgress = false;
-            
-            // Publish status
-            if (mqttConnected) {
-                StaticJsonDocument<128> status;
-                status["enabled"] = false;
-                status["message"] = "OTA disabled";
-                status["timestamp"] = getTimestamp();
-                
-                char buffer[128];
-                serializeJson(status, buffer);
-                mqttClient.publish(MQTT_TOPIC_OTA_STATUS, buffer);
-            }
-        }
-    }
-#endif
 }
 
 /**
@@ -845,9 +797,9 @@ bool reconnectMQTT() {
     // Attempt to connect with credentials
     bool connected = false;
     if (strlen(mqtt_username) > 0 && strlen(mqtt_password) > 0) {
-        connected = mqttClient.connect(mqtt_client_id, mqtt_username, mqtt_password);
+        connected = mqttClient.connect(DEVICE_ID, mqtt_username, mqtt_password);
     } else {
-        connected = mqttClient.connect(mqtt_client_id);
+        connected = mqttClient.connect(DEVICE_ID);
     }
     
     if (connected) {
@@ -882,8 +834,7 @@ bool reconnectMQTT() {
         
         Serial.println("[MQTT] Subscription process complete");
         
-        // Publish initial status
-        publishTimestamp(MQTT_TOPIC_STATUS);
+        publishFleetStatus();
         
         // Notify via SMS when recovering after at least one failed connect (skip on clean first connect at boot)
         if (mqttAttemptCountBeforeThisTry > 0 && isEmergencySMSEnabled() && gsmInitialized) {
@@ -993,152 +944,138 @@ void publishWatchdogStatus() {
     }
 }
 
-#ifdef OTA_ENABLED
+void publishOtaStatus(const char* state, const char* detail) {
+    if (!mqttClient.connected()) {
+        return;
+    }
+    char payload[256];
+    snprintf(
+        payload,
+        sizeof(payload),
+        "{\"device\":\"%s\",\"fw\":\"%s\",\"state\":\"%s\",\"detail\":\"%s\"}",
+        DEVICE_ID,
+        FIRMWARE_VERSION,
+        state,
+        detail);
+    mqttClient.publish(MQTT_TOPIC_OTA_STATUS, payload, false);
+}
+
+void publishOtaProgress(unsigned int progress, unsigned int total) {
+    if (!mqttClient.connected()) {
+        return;
+    }
+    char payload[192];
+    const unsigned int pct = total > 0 ? (progress * 100U) / total : 0U;
+    snprintf(
+        payload,
+        sizeof(payload),
+        "{\"device\":\"%s\",\"progress\":%u,\"total\":%u,\"percent\":%u}",
+        DEVICE_ID,
+        progress,
+        total,
+        pct);
+    mqttClient.publish(MQTT_TOPIC_OTA_PROGRESS, payload, false);
+}
+
 /**
- * Initialize OTA (Over-The-Air) update capability
+ * Fleet status on sms/gateway/status. Includes device, fw, ip, and ota_port
+ * so device_fleet.py can OTA. wifi/mqtt/gsm stay for the dashboard.
  */
-void setupOTA() {
-    Serial.println("[OTA] Initializing OTA...");
-    
-    // Set hostname
+void publishFleetStatus() {
+    if (!mqttClient.connected()) {
+        return;
+    }
+    const IPAddress ip = WiFi.localIP();
+    const String timestamp = getTimestamp();
+    char payload[512];
+    snprintf(
+        payload,
+        sizeof(payload),
+        "{\"device\":\"%s\",\"fw\":\"%s\",\"ip\":\"%u.%u.%u.%u\",\"ota_port\":%u,"
+        "\"wifi\":\"%s\",\"mqtt\":\"connected\",\"gsm\":\"%s\","
+        "\"uptime_s\":%lu,\"rssi\":%d,\"boot_count\":%d,\"timestamp\":\"%s\"}",
+        DEVICE_ID,
+        FIRMWARE_VERSION,
+        ip[0],
+        ip[1],
+        ip[2],
+        ip[3],
+        static_cast<unsigned>(OTA_PORT),
+        wifiConnected ? "connected" : "disconnected",
+        gsmInitialized ? "initialized" : "not_initialized",
+        static_cast<unsigned long>(millis() / 1000UL),
+        WiFi.RSSI(),
+        bootCount,
+        timestamp.c_str());
+    mqttClient.publish(MQTT_TOPIC_STATUS, payload, false);
+    mqttClient.publish(MQTT_TOPIC_STATUS_TIMESTAMP, timestamp.c_str(), false);
+    lastStatusPublish = millis();
+}
+
+void configureOta() {
     ArduinoOTA.setHostname(OTA_HOSTNAME);
-    
-    // Set password if configured (from passwords.h)
-    #ifndef OTA_PASSWORD
-    #define OTA_PASSWORD ""
-    #endif
+    ArduinoOTA.setPort(OTA_PORT);
+#ifndef OTA_PASSWORD
+#define OTA_PASSWORD ""
+#endif
     if (strlen(OTA_PASSWORD) > 0) {
         ArduinoOTA.setPassword(OTA_PASSWORD);
         Serial.println("[OTA] Password protection enabled");
-    } else {
-        Serial.println("[OTA] WARNING: No password set - OTA is unsecured!");
     }
-    
-    // OTA start callback
     ArduinoOTA.onStart([]() {
-        String type;
-        if (ArduinoOTA.getCommand() == U_FLASH) {
-            type = "sketch";
-        } else { // U_SPIFFS
-            type = "filesystem";
-        }
-        
-        Serial.println("[OTA] Start updating " + type);
         otaInProgress = true;
-        otaStartTime = millis();
-        
-        // Publish OTA start status
-        if (mqttConnected) {
-            StaticJsonDocument<128> status;
-            status["status"] = "started";
-            status["type"] = type;
-            status["timestamp"] = getTimestamp();
-            
-            char buffer[128];
-            serializeJson(status, buffer);
-            mqttClient.publish(MQTT_TOPIC_OTA_STATUS, buffer);
-        }
-        
-        // Send SMS notification if enabled
-        if (isEmergencySMSEnabled() && gsmInitialized) {
-            String message = "SMS Gateway: OTA update started (" + type + "). Device will reboot after update.";
-            sendSMS(getEmergencyPhoneNumber(), message);
-        }
+        Serial.println("[OTA] start");
+        publishOtaStatus("started", "sketch");
+        esp_task_wdt_reset();
     });
-    
-    // OTA end callback
     ArduinoOTA.onEnd([]() {
-        Serial.println("\n[OTA] End");
+        Serial.println("[OTA] end");
+        publishOtaStatus("completed", "rebooting");
         otaInProgress = false;
-        
-        // Publish OTA end status
-        if (mqttConnected) {
-            StaticJsonDocument<128> status;
-            status["status"] = "completed";
-            status["duration_ms"] = millis() - otaStartTime;
-            status["timestamp"] = getTimestamp();
-            
-            char buffer[128];
-            serializeJson(status, buffer);
-            mqttClient.publish(MQTT_TOPIC_OTA_STATUS, buffer);
-        }
     });
-    
-    // OTA progress callback
     ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
-        unsigned int percent = (progress / (total / 100));
-        Serial.printf("[OTA] Progress: %u%%\r", percent);
-        
-        // Publish progress every 10%
-        static unsigned int lastPercent = 0;
-        if (percent >= lastPercent + 10) {
-            lastPercent = percent;
-            
-            if (mqttConnected) {
-                StaticJsonDocument<64> progressInfo;
-                progressInfo["progress"] = percent;
-                progressInfo["bytes"] = progress;
-                progressInfo["total"] = total;
-                
-                char buffer[64];
-                serializeJson(progressInfo, buffer);
-                mqttClient.publish(MQTT_TOPIC_OTA_PROGRESS, buffer);
-            }
+        esp_task_wdt_reset();
+        static unsigned int lastPct = 101;
+        const unsigned int pct = total > 0 ? (progress * 100U) / total : 0U;
+        if (pct != lastPct && (pct % 10U == 0U || pct == 100U)) {
+            lastPct = pct;
+            publishOtaProgress(progress, total);
+            Serial.printf("[OTA] %u%%\n", pct);
         }
     });
-    
-    // OTA error callback
     ArduinoOTA.onError([](ota_error_t error) {
-        Serial.printf("[OTA] Error[%u]: ", error);
-        String errorMsg = "";
-        
-        if (error == OTA_AUTH_ERROR) {
-            errorMsg = "Auth Failed";
-        } else if (error == OTA_BEGIN_ERROR) {
-            errorMsg = "Begin Failed";
-        } else if (error == OTA_CONNECT_ERROR) {
-            errorMsg = "Connect Failed";
-        } else if (error == OTA_RECEIVE_ERROR) {
-            errorMsg = "Receive Failed";
-        } else if (error == OTA_END_ERROR) {
-            errorMsg = "End Failed";
-        }
-        
-        Serial.println(errorMsg);
         otaInProgress = false;
-        
-        // Publish error
-        if (mqttConnected) {
-            StaticJsonDocument<128> status;
-            status["status"] = "error";
-            status["error"] = errorMsg;
-            status["error_code"] = error;
-            status["timestamp"] = getTimestamp();
-            
-            char buffer[128];
-            serializeJson(status, buffer);
-            mqttClient.publish(MQTT_TOPIC_OTA_STATUS, buffer);
-        }
-        
-        // Send SMS notification
-        if (isEmergencySMSEnabled() && gsmInitialized) {
-            String message = "SMS Gateway ALERT: OTA update failed! Error: " + errorMsg;
-            sendSMS(getEmergencyPhoneNumber(), message);
-        }
+        char detail[32];
+        snprintf(detail, sizeof(detail), "error_%u", static_cast<unsigned>(error));
+        Serial.printf("[OTA] error %u\n", error);
+        publishOtaStatus("error", detail);
     });
-    
-    // Begin OTA
-    ArduinoOTA.begin();
-    otaEnabled = true;
-    
-    Serial.print("[OTA] Ready! Hostname: ");
-    Serial.print(OTA_HOSTNAME);
-    Serial.print(", Port: ");
-    Serial.println(OTA_PORT);
-    Serial.print("[OTA] IP address: ");
-    Serial.println(WiFi.localIP());
 }
-#endif
+
+// ArduinoOTA.begin() before STA has an IP leaves port 3232 closed; bind once online.
+void ensureOta() {
+    if (WiFi.status() != WL_CONNECTED) {
+        if (otaReady) {
+            ArduinoOTA.end();
+            otaReady = false;
+        }
+        return;
+    }
+    if (otaReady) {
+        return;
+    }
+    ArduinoOTA.begin();
+    otaReady = true;
+    const IPAddress ip = WiFi.localIP();
+    Serial.printf(
+        "[OTA] listening on %u.%u.%u.%u:%u\n",
+        ip[0],
+        ip[1],
+        ip[2],
+        ip[3],
+        static_cast<unsigned>(OTA_PORT));
+}
+
 
 /**
  * Setup function
@@ -1150,8 +1087,11 @@ void setup() {
     
     Serial.println();
     Serial.println("========================================");
-    Serial.println("SMS Gateway Starting...");
+    Serial.printf("SMS Gateway %s (%s)\n", FIRMWARE_VERSION, DEVICE_ID);
     Serial.println("========================================");
+    if (strcmp(mqtt_client_id, DEVICE_ID) != 0) {
+        Serial.println("[BOOT] passwords.h mqtt_client_id ignored; MQTT client id is DEVICE_ID");
+    }
     
     // Increment boot count
     bootCount++;
@@ -1192,31 +1132,19 @@ void setup() {
         // Continue anyway - might recover later
     }
     
-    // Setup MQTT
+    mqttClient.setServer(mqtt_server, mqtt_port);
+    mqttClient.setCallback(mqttCallback);
+    mqttClient.setKeepAlive(60);
+    mqttClient.setSocketTimeout(5);
+    mqttClient.setBufferSize(768);
+    configureOta();
+
     if (wifiConnected) {
         Serial.println("[BOOT] Setting up MQTT...");
-        mqttClient.setServer(mqtt_server, mqtt_port);
-        mqttClient.setCallback(mqttCallback);
-        mqttClient.setKeepAlive(60);
-        mqttClient.setSocketTimeout(5);
-        
-        // Attempt initial connection
         reconnectMQTT();
-        
-        // Subscribe to OTA command topic
-        #ifdef OTA_ENABLED
-        if (mqttConnected) {
-            mqttClient.subscribe(MQTT_TOPIC_OTA_COMMAND);
-            Serial.print("[BOOT] Subscribed to OTA command: ");
-            Serial.println(MQTT_TOPIC_OTA_COMMAND);
-        }
-        
-        // Setup OTA if WiFi is connected
-        Serial.println("[BOOT] Setting up OTA...");
-        setupOTA();
-        #endif
+        ensureOta();
     } else {
-        Serial.println("[BOOT] Skipping MQTT setup - WiFi not connected");
+        Serial.println("[BOOT] WiFi down — MQTT and OTA start after the link returns");
     }
     
     // Initialize NTP for timestamps
@@ -1227,7 +1155,7 @@ void setup() {
     // Announce reset if MQTT is connected
     if (mqttConnected) {
         announceReset();
-        publishTimestamp(MQTT_TOPIC_STATUS);
+        publishFleetStatus();
     } else if (gsmInitialized && isEmergencySMSEnabled()) {
         // Send SMS about reset if MQTT unavailable
         String message = "SMS Gateway: Device reset (boot #" + String(bootCount) + "). MQTT unavailable.";
@@ -1280,10 +1208,18 @@ void setup() {
 void loop() {
     // Feed watchdog
     esp_task_wdt_reset();
-    
+
     // Match WiFi flags to the stack as soon as the link is back (not only on the 60s WiFi check)
     syncWifiLinkState();
-    
+    ensureOta();
+    if (WiFi.status() == WL_CONNECTED) {
+        ArduinoOTA.handle();
+    }
+    if (otaInProgress) {
+        delay(10);
+        return;
+    }
+
     // Check WiFi connection
     unsigned long now = millis();
     if (now - lastWifiCheck > WIFI_CHECK_INTERVAL) {
@@ -1315,19 +1251,7 @@ void loop() {
     
     // Publish periodic status
     if (mqttConnected && (now - lastStatusPublish > STATUS_PUBLISH_INTERVAL)) {
-        lastStatusPublish = now;
-        publishTimestamp(MQTT_TOPIC_STATUS);
-        
-        // Publish connection status
-        StaticJsonDocument<128> status;
-        status["wifi"] = wifiConnected ? "connected" : "disconnected";
-        status["mqtt"] = mqttConnected ? "connected" : "disconnected";
-        status["gsm"] = gsmInitialized ? "initialized" : "not_initialized";
-        status["timestamp"] = getTimestamp();
-        
-        char buffer[128];
-        serializeJson(status, buffer);
-        mqttClient.publish(MQTT_TOPIC_STATUS, buffer);
+        publishFleetStatus();
     }
     
     // Check for new SMS messages

@@ -1,6 +1,10 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
+// Fleet identity. MQTT client id, status "device", and device_fleet.yaml id.
+#define DEVICE_ID "PlatformIO_esp32-sms-gateway"
+#define FIRMWARE_VERSION "1.1.0"
+
 // MQTT Topic Configuration
 // Following project convention: {domain}/{location}/{device}/{type}/{action}
 #define MQTT_TOPIC_PREFIX "sms/gateway"
@@ -57,7 +61,7 @@
 #define GSM_INIT_DELAY 1000  // milliseconds
 #define GSM_NETWORK_WAIT_TIMEOUT 60000  // milliseconds (60 seconds)
 #define WATCHDOG_TIMEOUT 60  // seconds
-#define STATUS_PUBLISH_INTERVAL 300000  // milliseconds (5 minutes)
+#define STATUS_PUBLISH_INTERVAL 30000  // milliseconds (fleet sighting; keep < device_fleet timeout)
 #define WIFI_CHECK_INTERVAL 60000  // milliseconds (1 minute)
 #define MAX_WATCHDOG_DEVICES 10   // Maximum number of monitored devices
 
@@ -69,14 +73,13 @@
 #define MQTT_TOPIC_RESET MQTT_TOPIC_PREFIX "/reset"
 #define MQTT_TOPIC_ERROR MQTT_TOPIC_PREFIX "/error"
 
-// OTA update topics
-#define MQTT_TOPIC_OTA_COMMAND MQTT_TOPIC_PREFIX "/command/ota"
+// OTA event topics. Listening starts after STA has an IP; there is no enable command.
 #define MQTT_TOPIC_OTA_STATUS MQTT_TOPIC_PREFIX "/ota/status"
 #define MQTT_TOPIC_OTA_PROGRESS MQTT_TOPIC_PREFIX "/ota/progress"
 
-// OTA configuration
+// OTA configuration (ESP32 ArduinoOTA default port)
 #define OTA_PORT 3232
 #define OTA_HOSTNAME "esp32-sms-gateway"
-// OTA_PASSWORD is defined in passwords.h
+// OTA_PASSWORD is defined in passwords.h (empty = no password)
 
 #endif
