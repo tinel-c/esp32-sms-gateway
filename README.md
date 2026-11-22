@@ -133,7 +133,7 @@ The device follows the project's MQTT topic convention: `{domain}/{location}/{de
 }
 ```
 
-**Watchdog enroll / heartbeat:** ESP devices self-register with [`sms_watchdog_client.h`](../templates/platformio-esp32/include/sms_watchdog_client.h) (`name` = fleet id, default interval 60 s). The watch list is RAM-only (max 10). From `fw` 1.1.3, re-enroll with the same name and interval is a silent no-op (no SMS); a changed interval still sends an “updated” SMS. Timeout alert fires after **2 × interval** once the device has heartbeated at least once.
+**Watchdog enroll / heartbeat:** ESP devices self-register with [`sms_watchdog_client.h`](../templates/platformio-esp32/include/sms_watchdog_client.h) (`name` = fleet id, default interval 60 s). The watch list is RAM-only (max 10). From `fw` 1.1.3, re-enroll with the same name and interval is a silent no-op (no SMS); a changed interval still sends an “updated” SMS. The status topic marks a device offline after **2 × interval** once it has heartbeated. From `fw` 1.1.4 an SMS is sent only after **10 minutes** continuously offline, at most one “lost” text per device every **30 minutes**, and one “online” text only after that lost text. Short flaps produce no SMS.
 
 ### Status Topics (Publish)
 

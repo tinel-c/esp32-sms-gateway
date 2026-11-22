@@ -68,11 +68,17 @@ struct WatchdogDevice {
     String name;
     unsigned long interval;
     unsigned long lastHeartbeat;
+    unsigned long offlineSince;   // millis when marked offline; 0 while online
+    unsigned long lastLostSmsMs;  // last "connection lost" text; 0 if never
     bool isOnline;
     bool isActive;
+    bool lostSmsSent;             // lost-text already sent for this outage
 };
 WatchdogDevice watchdogDevices[MAX_WATCHDOG_DEVICES];
 unsigned long lastWatchdogCheck = 0;
+// Recovery text is queued in the MQTT callback and sent from loop(), so sendSMS
+// does not run inside the callback and stall heartbeat handling.
+String watchdogRecoverySms;
 
 // Connection tracking
 unsigned long lastWifiCheck = 0;
@@ -512,6 +518,7 @@ bool sendSMS(String phoneNumber, String message) {
     Serial.println("[SMS] Waiting for network...");
     unsigned long networkStart = millis();
     while (!modem.waitForNetwork(5000)) {
+        esp_task_wdt_reset();
         if (millis() - networkStart > GSM_NETWORK_WAIT_TIMEOUT) {
             Serial.println("[SMS] ERROR: Network registration timeout");
             return false;
@@ -520,7 +527,8 @@ bool sendSMS(String phoneNumber, String message) {
     }
     Serial.println(" OK");
     
-    // Send SMS
+    // Send SMS. This blocks; callers must not be on the every-flap path.
+    esp_task_wdt_reset();
     bool result = modem.sendSMS(phoneNumber, message);
     
     if (result) {
@@ -755,8 +763,11 @@ void mqttCallback(char* topic, byte* message, unsigned int length) {
                 watchdogDevices[emptyIdx].name = name;
                 watchdogDevices[emptyIdx].interval = interval;
                 watchdogDevices[emptyIdx].lastHeartbeat = millis();
+                watchdogDevices[emptyIdx].offlineSince = 0;
+                watchdogDevices[emptyIdx].lastLostSmsMs = 0;
                 watchdogDevices[emptyIdx].isOnline = false;
                 watchdogDevices[emptyIdx].isActive = true;
+                watchdogDevices[emptyIdx].lostSmsSent = false;
                 String msg = "Watchdog: Device [" + name + "] enrolled. Interval: " + String(interval) + "s";
                 Serial.println("[WATCHDOG] " + msg);
                 if (isEmergencySMSEnabled() && gsmInitialized) sendSMS(getEmergencyPhoneNumber(), msg);
@@ -794,10 +805,17 @@ void mqttCallback(char* topic, byte* message, unsigned int length) {
                     Serial.print("[WATCHDOG] Heartbeat from: ");
                     Serial.println(name);
                     if (!watchdogDevices[i].isOnline) {
+                        const bool alerted = watchdogDevices[i].lostSmsSent;
                         watchdogDevices[i].isOnline = true;
+                        watchdogDevices[i].offlineSince = 0;
+                        watchdogDevices[i].lostSmsSent = false;
                         String msg = "Watchdog: Device [" + name + "] is ONLINE/CONNECTED";
                         Serial.println("[WATCHDOG] " + msg);
-                        if (isEmergencySMSEnabled() && gsmInitialized) sendSMS(getEmergencyPhoneNumber(), msg);
+                        // First heartbeat after enroll is silent. Text only when a lost SMS
+                        // was already sent for this outage.
+                        if (alerted) {
+                            watchdogRecoverySms = msg;
+                        }
                     }
                     publishWatchdogStatus();
                     break;
@@ -960,12 +978,9 @@ void publishError(String errorType, String errorMessage) {
     serializeJson(errorInfo, buffer);
     
     mqttClient.publish(MQTT_TOPIC_ERROR, buffer);
-    
-    // Notify via SMS if emergency number is set
-    if (isEmergencySMSEnabled() && gsmInitialized) {
-        String smsMessage = "SMS Gateway EXCEPTION: [" + errorType + "] " + errorMessage;
-        sendSMS(getEmergencyPhoneNumber(), smsMessage);
-    }
+    // No SMS here. Watchdog timeouts used to text from this function as well as
+    // from the watchdog check, so one flap produced two messages and then a third
+    // when the device heartbeated again.
 }
 
 /**
@@ -1346,22 +1361,48 @@ void loop() {
         lastWatchdogCheck = now;
         for (int i = 0; i < MAX_WATCHDOG_DEVICES; i++) {
             if (watchdogDevices[i].isActive && watchdogDevices[i].isOnline) {
-                if (now - watchdogDevices[i].lastHeartbeat > (watchdogDevices[i].interval * 2000)) {
+                if (now - watchdogDevices[i].lastHeartbeat > (watchdogDevices[i].interval * 2000UL)) {
                     watchdogDevices[i].isOnline = false;
-                    String msg = "Watchdog ALERT: Device [" + watchdogDevices[i].name + "] connection LOST! Timeout: " + String(watchdogDevices[i].interval * 2) + "s";
+                    watchdogDevices[i].offlineSince = now;
+                    watchdogDevices[i].lostSmsSent = false;
+                    String msg = "Watchdog: Device [" + watchdogDevices[i].name + "] heartbeat late (" + String(watchdogDevices[i].interval * 2) + "s). SMS waits for a sustained outage.";
                     Serial.println("[WATCHDOG] " + msg);
-                    if (isEmergencySMSEnabled() && gsmInitialized) sendSMS(getEmergencyPhoneNumber(), msg);
-                    
-                    // Also publish error to MQTT
                     publishError("WatchdogTimeout", "Connection lost for " + watchdogDevices[i].name);
-                    
                     publishWatchdogStatus();
+                }
+            } else if (watchdogDevices[i].isActive && !watchdogDevices[i].isOnline &&
+                       watchdogDevices[i].offlineSince != 0 && !watchdogDevices[i].lostSmsSent) {
+                const bool graceElapsed =
+                    (now - watchdogDevices[i].offlineSince) >= WATCHDOG_SMS_OFFLINE_GRACE_MS;
+                const bool cooldownElapsed = watchdogDevices[i].lastLostSmsMs == 0 ||
+                    (now - watchdogDevices[i].lastLostSmsMs) >= WATCHDOG_SMS_COOLDOWN_MS;
+                if (graceElapsed && cooldownElapsed && isEmergencySMSEnabled() && gsmInitialized) {
+                    String msg = "Watchdog ALERT: Device [" + watchdogDevices[i].name +
+                                 "] connection LOST (offline " +
+                                 String(WATCHDOG_SMS_OFFLINE_GRACE_MS / 60000UL) + " min)";
+                    Serial.println("[WATCHDOG] " + msg);
+                    if (sendSMS(getEmergencyPhoneNumber(), msg)) {
+                        watchdogDevices[i].lostSmsSent = true;
+                        watchdogDevices[i].lastLostSmsMs = now;
+                    } else {
+                        Serial.println("[WATCHDOG] lost SMS failed; will retry after cooldown");
+                        // Still start the cooldown so a modem error cannot text every 10 s.
+                        watchdogDevices[i].lastLostSmsMs = now;
+                    }
                 }
             }
         }
         
         // Always publish status periodically if check triggered
         publishWatchdogStatus();
+    }
+
+    if (watchdogRecoverySms.length() > 0) {
+        String msg = watchdogRecoverySms;
+        watchdogRecoverySms = "";
+        if (isEmergencySMSEnabled() && gsmInitialized) {
+            sendSMS(getEmergencyPhoneNumber(), msg);
+        }
     }
     
     // Small delay to prevent watchdog issues

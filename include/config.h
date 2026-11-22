@@ -3,7 +3,7 @@
 
 // Fleet identity. MQTT client id, status "device", and device_fleet.yaml id.
 #define DEVICE_ID "PlatformIO_esp32-sms-gateway"
-#define FIRMWARE_VERSION "1.1.3"
+#define FIRMWARE_VERSION "1.1.4"
 
 // MQTT Topic Configuration
 // Following project convention: {domain}/{location}/{device}/{type}/{action}
@@ -64,6 +64,12 @@
 #define STATUS_PUBLISH_INTERVAL 30000  // milliseconds (fleet sighting; keep < device_fleet timeout)
 #define WIFI_CHECK_INTERVAL 60000  // milliseconds (1 minute)
 #define MAX_WATCHDOG_DEVICES 10   // Maximum number of monitored devices
+// Dashboard offline is still 2× interval. SMS waits out short flaps: a text
+// is sent only after this long continuously offline, then at most once per cooldown.
+// sendSMS blocks the MQTT loop, so texting every flap makes the next heartbeat late
+// and the gateway alerts again.
+#define WATCHDOG_SMS_OFFLINE_GRACE_MS (10UL * 60UL * 1000UL)
+#define WATCHDOG_SMS_COOLDOWN_MS (30UL * 60UL * 1000UL)
 
 // Emergency SMS notification (sent when WiFi fails)
 // Phone number should be set in passwords.h
