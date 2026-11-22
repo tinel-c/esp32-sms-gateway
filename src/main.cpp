@@ -735,8 +735,13 @@ void mqttCallback(char* topic, byte* message, unsigned int length) {
             int emptyIdx = -1;
             for (int i = 0; i < MAX_WATCHDOG_DEVICES; i++) {
                 if (watchdogDevices[i].isActive && watchdogDevices[i].name == name) {
-                    watchdogDevices[i].interval = interval;
                     found = true;
+                    // Devices re-enroll on their status cadence so a gateway reboot
+                    // recovers the RAM-only watch list. Same interval = silent no-op.
+                    if (watchdogDevices[i].interval == interval) {
+                        break;
+                    }
+                    watchdogDevices[i].interval = interval;
                     String msg = "Watchdog: Device [" + name + "] updated. Interval: " + String(interval) + "s";
                     Serial.println("[WATCHDOG] " + msg);
                     if (isEmergencySMSEnabled() && gsmInitialized) sendSMS(getEmergencyPhoneNumber(), msg);

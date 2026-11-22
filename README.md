@@ -121,6 +121,9 @@ The device follows the project's MQTT topic convention: `{domain}/{location}/{de
 | Topic | Direction | Description |
 |-------|-----------|-------------|
 | `sms/gateway/command/send` | Dashboard → Device | Send SMS command |
+| `sms/gateway/watchdog/enroll` | Device → Gateway | Enroll / update monitored device (`name`, optional `interval` s) |
+| `sms/gateway/watchdog/delete` | Client → Gateway | Remove monitored device (`name`) |
+| `sms/gateway/watchdog/heartbeat` | Device → Gateway | Heartbeat for enrolled device (`name`) |
 
 **Send SMS Command Format:**
 ```json
@@ -130,12 +133,15 @@ The device follows the project's MQTT topic convention: `{domain}/{location}/{de
 }
 ```
 
+**Watchdog enroll / heartbeat:** ESP devices self-register with [`sms_watchdog_client.h`](../templates/platformio-esp32/include/sms_watchdog_client.h) (`name` = fleet id, default interval 60 s). The watch list is RAM-only (max 10). From `fw` 1.1.3, re-enroll with the same name and interval is a silent no-op (no SMS); a changed interval still sends an “updated” SMS. Timeout alert fires after **2 × interval** once the device has heartbeated at least once.
+
 ### Status Topics (Publish)
 
 | Topic | Direction | Description |
 |-------|-----------|-------------|
 | `sms/gateway/status` | Device → Dashboard | Fleet JSON: `device`, `fw`, `ip`, `ota_port`, `wifi`, `mqtt`, `gsm`, `uptime_s`, `rssi`, `boot_count`, `timestamp` |
 | `sms/gateway/status/timestamp` | Device → Dashboard | ISO8601 clock string |
+| `sms/gateway/watchdog/status` | Device → Dashboard | JSON array of enrolled devices (`name`, `interval`, `online`, `age`) |
 
 ### Receive Topics (Publish)
 

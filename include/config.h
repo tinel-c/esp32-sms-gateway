@@ -3,7 +3,7 @@
 
 // Fleet identity. MQTT client id, status "device", and device_fleet.yaml id.
 #define DEVICE_ID "PlatformIO_esp32-sms-gateway"
-#define FIRMWARE_VERSION "1.1.2"
+#define FIRMWARE_VERSION "1.1.3"
 
 // MQTT Topic Configuration
 // Following project convention: {domain}/{location}/{device}/{type}/{action}
