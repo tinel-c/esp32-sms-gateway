@@ -24,6 +24,7 @@
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <ArduinoOTA.h>
+#include <Wire.h>
 #include "TinyGsmClient.h"
 // #include "SparkFunBME280.h"  // Optional: Uncomment if using BME280 sensor
 #include "config.h"
@@ -115,53 +116,101 @@ String getEmergencyPhoneNumber() {
     return String(EMERGENCY_PHONE_NUMBER);
 }
 
+// IP5306 boost keep-on (LilyGo T-Call). Without this the 5 V rail can drop and the SIM800 stays silent.
+#define IP5306_ADDR 0x75
+#define IP5306_REG_SYS_CTL0 0x00
+
+bool probeModemAt(uint32_t timeoutMs) {
+    while (SerialAT.available()) {
+        SerialAT.read();
+    }
+    SerialAT.print("AT\r\n");
+    String resp;
+    const uint32_t start = millis();
+    while (millis() - start < timeoutMs) {
+        esp_task_wdt_reset();
+        while (SerialAT.available()) {
+            resp += static_cast<char>(SerialAT.read());
+            if (resp.indexOf("OK") >= 0) {
+                return true;
+            }
+        }
+        delay(20);
+    }
+    return false;
+}
+
+void keepIp5306On() {
+    Wire.begin(I2C_SDA, I2C_SCL);
+    Wire.beginTransmission(IP5306_ADDR);
+    Wire.write(IP5306_REG_SYS_CTL0);
+    Wire.write(0x37);  // boost keep-on
+    const uint8_t err = Wire.endTransmission();
+    if (err == 0) {
+        Serial.println("[GSM] IP5306 boost keep-on");
+    } else {
+        Serial.printf("[GSM] IP5306 not found (%u)\n", err);
+    }
+}
+
+// LilyGo pulse: PWRKEY low for 1 s, then release high. Leaving it low holds the key down.
+void pulsePwrKey() {
+    digitalWrite(MODEM_PWKEY, HIGH);
+    delay(100);
+    digitalWrite(MODEM_PWKEY, LOW);
+    delay(1200);
+    digitalWrite(MODEM_PWKEY, HIGH);
+}
+
 /**
- * Initialize and power on GSM module
+ * Initialize and power on GSM module.
+ * After OTA the modem is often already running. Pulsing PWRKEY then toggles it off,
+ * so AT is probed first and the key is pulsed only when there is no answer.
  */
 bool GSM_ON(uint32_t time_delay) {
+    (void)time_delay;
     Serial.println("[GSM] Initializing modem...");
-    
-    // Set-up modem reset, enable, power pins
+
     pinMode(MODEM_RST, OUTPUT);
     pinMode(MODEM_PWKEY, OUTPUT);
     pinMode(MODEM_POWER_ON, OUTPUT);
 
-    Serial.println("[GSM] MODEM_RST & IP5306 IRQ: HIGH");
     digitalWrite(MODEM_RST, HIGH);
-    delay(time_delay);
+    digitalWrite(MODEM_POWER_ON, HIGH);
+    digitalWrite(MODEM_PWKEY, HIGH);
+    keepIp5306On();
 
-    Serial.println("[GSM] MODEM_PWKEY: HIGH");
-    digitalWrite(MODEM_PWKEY, HIGH); // turning modem OFF
-    delay(time_delay);
-
-    Serial.println("[GSM] MODEM_POWER_ON: HIGH");
-    digitalWrite(MODEM_POWER_ON, HIGH); // Enabling SY8089 4V4 for SIM800
-    delay(time_delay);
-
-    Serial.println("[GSM] MODEM_PWKEY: LOW");
-    digitalWrite(MODEM_PWKEY, LOW); // turning modem ON
-    delay(time_delay * 2); // Extra delay for modem to initialize
-    
-    // Set GSM module baud rate and UART pins
     SerialAT.begin(SERIAL_GSM_BAUD, SERIAL_8N1, MODEM_RX, MODEM_TX);
-    delay(2000); // Wait for serial to stabilize
-    
-    // Test modem communication
-    Serial.println("[GSM] Testing modem communication...");
-    delay(1000);
-    
-    // Try to get modem info
-    String modemInfo = modem.getModemInfo();
-    if (modemInfo.length() > 0) {
-        Serial.print("[GSM] Modem detected: ");
-        Serial.println(modemInfo);
-        gsmInitialized = true;
-        return true;
-    } else {
-        Serial.println("[GSM] ERROR: Modem not responding!");
-        gsmInitialized = false;
-        return false;
+    delay(300);
+
+    Serial.println("[GSM] Probing modem already running...");
+    for (int i = 0; i < 4; ++i) {
+        if (probeModemAt(800)) {
+            Serial.println("[GSM] Modem already on");
+            gsmInitialized = true;
+            return true;
+        }
     }
+
+    Serial.println("[GSM] No answer, pulsing PWRKEY");
+    pulsePwrKey();
+    for (int i = 0; i < 10; ++i) {
+        esp_task_wdt_reset();
+        delay(500);
+        if (probeModemAt(800)) {
+            const String info = modem.getModemInfo();
+            Serial.print("[GSM] Modem detected: ");
+            Serial.println(info.length() > 0 ? info : "AT ok");
+            gsmInitialized = true;
+            return true;
+        }
+        Serial.print(".");
+    }
+
+    Serial.println();
+    Serial.println("[GSM] ERROR: Modem not responding!");
+    gsmInitialized = false;
+    return false;
 }
 
 // Forward declarations for SMS functions

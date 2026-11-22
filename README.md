@@ -299,7 +299,8 @@ On Windows, local `espota` often fails after the UDP invite. The fleet tool retr
 
 ### SMS Not Sending
 
-1. Verify SIM card is active and has credit
+1. On boot, serial should show `[GSM] Modem already on` or `[GSM] Modem detected`. `Modem not responding` means the SIM800 never answered `AT`. Firmware `1.1.2` enables the IP5306 boost, probes `AT` before touching PWRKEY (so an OTA reboot does not toggle a running modem off), then pulses PWRKEY low for 1 s and releases it.
+2. Verify SIM card is active and has credit
 2. Check signal strength (should be visible in serial monitor)
 3. Verify phone number format includes country code (e.g., +1234567890)
 4. Check serial monitor for AT command errors
