@@ -3,7 +3,7 @@
 
 sms_gateway:
   # Device identification
-  device_id: "${SMS_GATEWAY_DEVICE_ID:esp32-sms-gateway}"
+  device_id: "${SMS_GATEWAY_DEVICE_ID:PlatformIO_esp32-sms-gateway}"
   device_name: "${SMS_GATEWAY_DEVICE_NAME:SMS Gateway}"
   
   # Hardware configuration

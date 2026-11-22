@@ -2,7 +2,7 @@
 
 Embedded SMS gateway device using ESP32 with SIM800 module, integrated with the ServerBootShutdownManagement automation platform.
 
-**Monorepo:** In [ServerBootShutdownManagemement](https://github.com/tinel-c/ServerBootShutdownManagemement) this firmware is a **git submodule** at `device/esp32-sms-gateway` (clone the parent with `git clone --recurse-submodules` or run `git submodule update --init --recursive` after clone).
+**Monorepo:** In [ServerBootShutdownManagemement](https://github.com/tinel-c/ServerBootShutdownManagemement) this firmware is a **git submodule** at `device/PlatformIO_esp32-sms-gateway` (clone the parent with `git clone --recurse-submodules` or run `git submodule update --init --recursive` after clone).
 
 ## Overview
 
@@ -48,15 +48,15 @@ This device provides SMS send/receive capabilities through MQTT, allowing the au
 
 **Standalone (this repository only):**
 ```bash
-git clone https://github.com/tinel-c/esp32-sms-gateway.git
-cd esp32-sms-gateway
+git clone https://github.com/tinel-c/PlatformIO_esp32-sms-gateway.git
+cd PlatformIO_esp32-sms-gateway
 ```
 
 **Inside the automation monorepo** (this folder is a submodule):
 ```bash
-cd device/esp32-sms-gateway
+cd device/PlatformIO_esp32-sms-gateway
 ```
-Use from repo root: `cd device/esp32-sms-gateway` after `git submodule update --init --recursive`.
+Use from repo root: `cd device/PlatformIO_esp32-sms-gateway` after `git submodule update --init --recursive`.
 
 ### 3. Configuration
 
@@ -78,7 +78,7 @@ Use from repo root: `cd device/esp32-sms-gateway` after `git submodule update --
    const char* mqtt_password = "your_password";
 
    // MQTT Client ID
-   const char* mqtt_client_id = "esp32-sms-gateway";
+   const char* mqtt_client_id = "PlatformIO_esp32-sms-gateway";
 
    // GPRS/APN (if using GPRS)
    const char apn[] = "net";
@@ -370,7 +370,7 @@ Enable AT command debugging by uncommenting in `src/main.cpp`:
 ### Project Structure
 
 ```
-esp32-sms-gateway/   (repository root, or device/esp32-sms-gateway/ in the monorepo)
+PlatformIO_esp32-sms-gateway/   (repository root, or device/PlatformIO_esp32-sms-gateway/ in the monorepo)
 ├── src/
 │   └── main.cpp              # Main application code
 ├── include/
