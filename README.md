@@ -6,7 +6,7 @@ Embedded SMS gateway device using ESP32 with SIM800 module, integrated with the 
 
 ## Overview
 
-This device provides SMS send/receive capabilities through MQTT, allowing the automation platform to send and receive SMS messages for alerts, notifications, and remote control.
+This device provides SMS send/receive and voice calls through MQTT, so the automation platform can send texts, place a call, or ring a number five times and hang up as an alarm.
 
 **Hardware:** LilyGo T-Call SIM800  
 **Framework:** PlatformIO with Arduino  
@@ -15,6 +15,7 @@ This device provides SMS send/receive capabilities through MQTT, allowing the au
 ## Features
 
 - ✅ **Send SMS** via MQTT commands
+- ✅ **Voice call** and a **5-call alarm** (`fw` ≥ 1.1.5): each alarm attempt rings about 15 s, then the modem hangs up
 - ✅ **Receive SMS** and publish to MQTT
 - ✅ **MQTT Integration** with project's topic structure
 - ✅ **Timestamp Support** via NTP
@@ -121,6 +122,7 @@ The device follows the project's MQTT topic convention: `{domain}/{location}/{de
 | Topic | Direction | Description |
 |-------|-----------|-------------|
 | `sms/gateway/command/send` | Dashboard → Device | Send SMS command |
+| `sms/gateway/command/call` | Dashboard → Device | Voice call, hang up, or 5-call alarm (`fw` ≥ 1.1.5) |
 | `sms/gateway/watchdog/enroll` | Device → Gateway | Enroll / update monitored device (`name`, optional `interval` s) |
 | `sms/gateway/watchdog/delete` | Client → Gateway | Remove monitored device (`name`) |
 | `sms/gateway/watchdog/heartbeat` | Device → Gateway | Heartbeat for enrolled device (`name`) |
@@ -133,6 +135,8 @@ The device follows the project's MQTT topic convention: `{domain}/{location}/{de
 }
 ```
 
+**Voice call (`fw` ≥ 1.1.5):** `{"action":"call","to":"40740244845"}` dials until `{"action":"hangup"}` or 60 s. `{"action":"alarm","to":"40740244845"}` dials five times; each attempt rings about 15 s and then the modem hangs up. Progress is published on `sms/gateway/call/status`.
+
 **Watchdog enroll / heartbeat:** ESP devices self-register with [`sms_watchdog_client.h`](../templates/platformio-esp32/include/sms_watchdog_client.h) (`name` = fleet id, default interval 60 s). The watch list is RAM-only (max 10). From `fw` 1.1.3, re-enroll with the same name and interval is a silent no-op (no SMS); a changed interval still sends an “updated” SMS. The status topic marks a device offline after **2 × interval** once it has heartbeated. From `fw` 1.1.4 an SMS is sent only after **10 minutes** continuously offline, at most one “lost” text per device every **30 minutes**, and one “online” text only after that lost text. Short flaps produce no SMS.
 
 ### Status Topics (Publish)
@@ -142,6 +146,7 @@ The device follows the project's MQTT topic convention: `{domain}/{location}/{de
 | `sms/gateway/status` | Device → Dashboard | Fleet JSON: `device`, `fw`, `ip`, `ota_port`, `wifi`, `mqtt`, `gsm`, `uptime_s`, `rssi`, `boot_count`, `timestamp` |
 | `sms/gateway/status/timestamp` | Device → Dashboard | ISO8601 clock string |
 | `sms/gateway/watchdog/status` | Device → Dashboard | JSON array of enrolled devices (`name`, `interval`, `online`, `age`) |
+| `sms/gateway/call/status` | Device → Dashboard | Call progress (`state`, `to`, `attempt`, `times`, `alarm`, `detail`) |
 
 ### Receive Topics (Publish)
 
@@ -181,6 +186,20 @@ mosquitto_pub -h 192.168.1.100 \
   -t "sms/gateway/command/send" \
   -m '{"to": "+1234567890", "text": "Server is online!"}'
 ```
+
+### Place a call or a 5-call alarm
+
+```bash
+mosquitto_pub -h 192.168.1.100 \
+  -t "sms/gateway/command/call" \
+  -m '{"action":"alarm","to":"40740244845","times":5}'
+
+mosquitto_pub -h 192.168.1.100 \
+  -t "sms/gateway/command/call" \
+  -m '{"action":"hangup"}'
+```
+
+`action` `call` stays connected until hang up or 60 s. Progress is on `sms/gateway/call/status`.
 
 ### Monitor Received SMS
 

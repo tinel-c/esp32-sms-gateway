@@ -62,6 +62,7 @@ String smsNumber = "";
 String smsText = "";
 bool smsReceived = false;
 bool smsSent = false;
+bool voiceCallActive = false;
 
 // Device Watchdog
 struct WatchdogDevice {
@@ -498,6 +499,10 @@ int newMessageIndex(int startIndex) {
  * Send SMS via GSM modem (with error handling)
  */
 bool sendSMS(String phoneNumber, String message) {
+    if (voiceCallActive) {
+        Serial.println("[SMS] skipped: voice call in progress");
+        return false;
+    }
     if (!gsmInitialized) {
         Serial.println("[SMS] ERROR: GSM not initialized!");
         return false;
@@ -538,6 +543,196 @@ bool sendSMS(String phoneNumber, String message) {
     }
     
     return result;
+}
+
+enum VoicePhase { VOICE_IDLE = 0, VOICE_DIAL, VOICE_RING, VOICE_HANGUP, VOICE_GAP };
+
+struct VoiceCall {
+    VoicePhase phase;
+    String number;
+    String buf;
+    String lastState;
+    bool alarm;
+    bool commandSent;
+    bool stopAfterHangup;
+    bool startNextAfterHangup;
+    int times;
+    int attempt;
+    unsigned long phaseStart;
+};
+
+VoiceCall voice = {VOICE_IDLE, "", "", "", false, false, false, false, 1, 1, 0};
+
+void publishCallStatus(const char* state, const String& detail) {
+    const String key = String(state) + "|" + detail;
+    if (voice.lastState == key) return;
+    voice.lastState = key;
+    Serial.print("[CALL] ");
+    Serial.println(detail);
+    if (!mqttConnected) return;
+    StaticJsonDocument<384> doc;
+    doc["state"] = state;
+    doc["to"] = voice.number;
+    doc["attempt"] = voice.attempt;
+    doc["times"] = voice.times;
+    doc["alarm"] = voice.alarm;
+    doc["detail"] = detail;
+    doc["timestamp"] = getTimestamp();
+    char buffer[384];
+    serializeJson(doc, buffer);
+    mqttClient.publish(MQTT_TOPIC_CALL_STATUS, buffer);
+}
+
+String normalizeCallNumber(String raw) {
+    String out;
+    raw.trim();
+    for (unsigned int i = 0; i < raw.length(); i++) {
+        const char c = raw.charAt(i);
+        if (c >= '0' && c <= '9') out += c;
+        else if (c == '+' && out.length() == 0) out += c;
+    }
+    if (out.length() > 0 && out.charAt(0) != '+') out = "+" + out;
+    return out;
+}
+
+void finishVoice(const char* state, const String& detail) {
+    publishCallStatus(state, detail);
+    voice.phase = VOICE_IDLE;
+    voice.commandSent = false;
+    voice.stopAfterHangup = false;
+    voice.startNextAfterHangup = false;
+    voice.buf = "";
+    voiceCallActive = false;
+}
+
+void beginVoice(String number, bool alarm) {
+    voice.number = number;
+    voice.alarm = alarm;
+    voice.times = alarm ? CALL_ALARM_TIMES : 1;
+    voice.attempt = 1;
+    voice.stopAfterHangup = false;
+    voice.buf = "";
+    voice.lastState = "";
+    voice.commandSent = false;
+    voiceCallActive = true;
+    if (voice.phase != VOICE_IDLE) {
+        voice.startNextAfterHangup = true;
+        voice.phase = VOICE_HANGUP;
+        voice.phaseStart = millis();
+    } else {
+        voice.startNextAfterHangup = false;
+        voice.phase = VOICE_DIAL;
+        voice.phaseStart = millis();
+    }
+}
+
+void requestHangup() {
+    voice.startNextAfterHangup = false;
+    voice.stopAfterHangup = true;
+    voice.alarm = false;
+    voiceCallActive = true;
+    if (voice.phase != VOICE_HANGUP) {
+        voice.phase = VOICE_HANGUP;
+        voice.commandSent = false;
+        voice.buf = "";
+        voice.phaseStart = millis();
+    }
+}
+
+void serviceVoiceCall() {
+    if (voice.phase == VOICE_IDLE) return;
+    esp_task_wdt_reset();
+    while (SerialAT.available()) {
+        voice.buf += (char)SerialAT.read();
+        if (voice.buf.length() > 220) voice.buf.remove(0, voice.buf.length() - 220);
+    }
+    const unsigned long now = millis();
+    const bool remoteEnded = voice.buf.indexOf("NO CARRIER") >= 0 ||
+                             voice.buf.indexOf("BUSY") >= 0 ||
+                             voice.buf.indexOf("NO ANSWER") >= 0;
+
+    switch (voice.phase) {
+        case VOICE_DIAL: {
+            if (!gsmInitialized || voice.number.length() < 4) {
+                finishVoice("error", "GSM not ready or number missing");
+                return;
+            }
+            if (!voice.commandSent) {
+                while (SerialAT.available()) SerialAT.read();
+                voice.buf = "";
+                SerialAT.print("ATD");
+                SerialAT.print(voice.number);
+                SerialAT.print(";\r");
+                voice.commandSent = true;
+                voice.phaseStart = now;
+                const String detail = voice.alarm
+                    ? ("Dialing " + String(voice.attempt) + " of " + String(voice.times))
+                    : "Dialing";
+                publishCallStatus("dialing", detail);
+            }
+            if (voice.buf.indexOf("OK") >= 0) {
+                voice.phase = VOICE_RING;
+                voice.commandSent = false;
+                voice.buf = "";
+                voice.phaseStart = now;
+                const String detail = voice.alarm
+                    ? ("Ringing " + String(voice.attempt) + " of " + String(voice.times))
+                    : "In call";
+                publishCallStatus("ringing", detail);
+            } else if (voice.buf.indexOf("ERROR") >= 0 || (now - voice.phaseStart > 15000)) {
+                finishVoice("error", "Dial failed");
+            }
+            break;
+        }
+        case VOICE_RING: {
+            const unsigned long limit = voice.alarm ? (unsigned long)CALL_ALARM_RING_MS : (unsigned long)CALL_ONCE_MAX_MS;
+            if (remoteEnded || (now - voice.phaseStart >= limit)) {
+                voice.phase = VOICE_HANGUP;
+                voice.commandSent = false;
+                voice.buf = "";
+                voice.phaseStart = now;
+            }
+            break;
+        }
+        case VOICE_HANGUP: {
+            if (!voice.commandSent) {
+                SerialAT.print("ATH\r");
+                voice.commandSent = true;
+                voice.phaseStart = now;
+            }
+            if (voice.buf.indexOf("OK") >= 0 || voice.buf.indexOf("ERROR") >= 0 || (now - voice.phaseStart > 3000)) {
+                if (voice.startNextAfterHangup) {
+                    voice.startNextAfterHangup = false;
+                    voice.attempt = 1;
+                    voice.phase = VOICE_DIAL;
+                    voice.commandSent = false;
+                    voice.buf = "";
+                    voice.phaseStart = now;
+                } else if (voice.stopAfterHangup || !voice.alarm || voice.attempt >= voice.times) {
+                    finishVoice("hungup", voice.alarm ? "Alarm finished, hung up" : "Hung up");
+                } else {
+                    voice.phase = VOICE_GAP;
+                    voice.commandSent = false;
+                    voice.buf = "";
+                    voice.phaseStart = now;
+                    publishCallStatus("hungup", "Hung up " + String(voice.attempt) + " of " + String(voice.times));
+                }
+            }
+            break;
+        }
+        case VOICE_GAP: {
+            if (now - voice.phaseStart >= (unsigned long)CALL_ALARM_GAP_MS) {
+                voice.attempt++;
+                voice.phase = VOICE_DIAL;
+                voice.commandSent = false;
+                voice.buf = "";
+                voice.phaseStart = now;
+            }
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 /**
@@ -731,6 +926,27 @@ void mqttCallback(char* topic, byte* message, unsigned int length) {
             Serial.println("[MQTT] ERROR: Invalid JSON - missing 'to' or 'text' field");
         }
     }
+    else if (String(topic) == String(MQTT_TOPIC_COMMAND_CALL)) {
+        StaticJsonDocument<256> doc;
+        if (deserializeJson(doc, messageTemp)) {
+            Serial.println("[CALL] ERROR: JSON parsing failed");
+            return;
+        }
+        String action = doc["action"] | "";
+        action.toLowerCase();
+        if (action == "hangup") {
+            requestHangup();
+            return;
+        }
+        const String number = normalizeCallNumber(doc["to"].as<String>());
+        if (number.length() < 4) {
+            if (mqttConnected) {
+                mqttClient.publish(MQTT_TOPIC_CALL_STATUS, "{\"state\":\"error\",\"detail\":\"Phone number missing\"}");
+            }
+            return;
+        }
+        beginVoice(number, action == "alarm");
+    }
     
     // Watchdog: Enroll/Update
     else if (String(topic) == String(MQTT_TOPIC_WATCHDOG_ENROLL)) {
@@ -884,6 +1100,12 @@ bool reconnectMQTT() {
             Serial.println("[MQTT] Subscribed to command SEND");
         } else {
             Serial.println("[MQTT] ERROR: Failed to subscribe to command SEND");
+        }
+
+        if (mqttClient.subscribe(MQTT_TOPIC_COMMAND_CALL)) {
+            Serial.println("[MQTT] Subscribed to command CALL");
+        } else {
+            Serial.println("[MQTT] ERROR: Failed to subscribe to command CALL");
         }
 
         if (mqttClient.subscribe(MQTT_TOPIC_WATCHDOG_ENROLL)) {
@@ -1285,6 +1507,8 @@ void loop() {
         ArduinoOTA.handle();
     }
     if (otaInProgress) {
+        if (voice.phase != VOICE_IDLE) requestHangup();
+        serviceVoiceCall();
         delay(10);
         return;
     }
@@ -1323,8 +1547,10 @@ void loop() {
         publishFleetStatus();
     }
     
-    // Check for new SMS messages
-    if (gsmInitialized) {
+    serviceVoiceCall();
+
+    // Check for new SMS messages. AT reads would tear down an active voice call.
+    if (gsmInitialized && voice.phase == VOICE_IDLE) {
         int index = newMessageIndex(0);
         if (index > 0) {
             String SMS = readSMS(index);

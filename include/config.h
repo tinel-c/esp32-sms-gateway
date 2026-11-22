@@ -3,7 +3,7 @@
 
 // Fleet identity. MQTT client id, status "device", and device_fleet.yaml id.
 #define DEVICE_ID "PlatformIO_esp32-sms-gateway"
-#define FIRMWARE_VERSION "1.1.4"
+#define FIRMWARE_VERSION "1.1.5"
 
 // MQTT Topic Configuration
 // Following project convention: {domain}/{location}/{device}/{type}/{action}
@@ -11,6 +11,7 @@
 
 // Command topics (subscribe to receive commands)
 #define MQTT_TOPIC_COMMAND_SEND MQTT_TOPIC_PREFIX "/command/send"
+#define MQTT_TOPIC_COMMAND_CALL MQTT_TOPIC_PREFIX "/command/call"
 #define MQTT_TOPIC_WATCHDOG_ENROLL MQTT_TOPIC_PREFIX "/watchdog/enroll"
 #define MQTT_TOPIC_WATCHDOG_DELETE MQTT_TOPIC_PREFIX "/watchdog/delete"
 #define MQTT_TOPIC_WATCHDOG_HEARTBEAT MQTT_TOPIC_PREFIX "/watchdog/heartbeat"
@@ -28,6 +29,13 @@
 // Send topics (publish sent SMS confirmation)
 #define MQTT_TOPIC_SEND_TIMESTAMP MQTT_TOPIC_PREFIX "/send/timestamp"
 #define MQTT_TOPIC_SEND_RESPONSE MQTT_TOPIC_PREFIX "/send/response"
+#define MQTT_TOPIC_CALL_STATUS MQTT_TOPIC_PREFIX "/call/status"
+
+// Voice alarm. Five separate calls; each rings, then the modem hangs up.
+#define CALL_ALARM_TIMES 5
+#define CALL_ALARM_RING_MS 15000
+#define CALL_ALARM_GAP_MS 4000
+#define CALL_ONCE_MAX_MS 60000
 
 // Legacy topic support (for backward compatibility)
 // These can be enabled if needed for migration period
