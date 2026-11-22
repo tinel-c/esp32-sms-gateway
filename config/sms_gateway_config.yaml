@@ -45,6 +45,8 @@ mqtt:
     # Send topics (publish sent SMS confirmation)
     send_response: "sms/gateway/send/response"
     send_timestamp: "sms/gateway/send/timestamp"
+    ota_status: "sms/gateway/ota/status"
+    ota_progress: "sms/gateway/ota/progress"
   
   qos: 1
   retain: false
